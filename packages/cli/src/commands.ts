@@ -38,6 +38,7 @@ import {
   writeState,
 } from "./watch.ts";
 import { writeSidecar } from "./xmp.ts";
+import { openSignupBrowser, SIGNUP_URL } from "./signup-browser.ts";
 import { cmdWarm } from "./commands/warm.ts";
 
 export interface CommandIO {
@@ -723,8 +724,6 @@ export async function cmdConfig(args: ParsedArgs, io: CommandIO = DEFAULT_IO): P
 
 // ---------- `webfetch signup` ---------------------------------------------
 
-const SIGNUP_URL = "https://app.getwebfetch.com/signup?source=cli";
-
 /**
  * Opens the signup page in the default browser. No network call from the CLI.
  * `--dry-run` prints the URL and exits 0 without spawning anything — used by
@@ -736,18 +735,8 @@ export async function cmdSignup(args: ParsedArgs, io: CommandIO = DEFAULT_IO): P
   io.stdout(`${c.bold("webfetch signup")}`);
   io.stdout(`opening ${c.dim(url)} in your default browser\u2026`);
   if (!dry) {
-    const platform = process.platform;
-    const cmd = platform === "darwin" ? "open" : platform === "win32" ? "start" : "xdg-open";
     try {
-      // Prefer Bun.spawn when available (CLI ships on Bun); fall back to
-      // node:child_process for portability (tests, packaged builds).
-      const bunSpawn = (globalThis as unknown as { Bun?: { spawn: (cmd: string[]) => unknown } }).Bun?.spawn;
-      if (typeof bunSpawn === "function") {
-        bunSpawn([cmd, url]);
-      } else {
-        const { spawn } = await import("node:child_process");
-        spawn(cmd, [url], { stdio: "ignore", detached: true }).unref();
-      }
+      await openSignupBrowser();
     } catch (e) {
       io.stderr(c.yellow(`could not launch browser automatically: ${(e as Error).message}`));
       io.stderr(`open this URL manually: ${url}`);
