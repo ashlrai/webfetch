@@ -15,6 +15,8 @@ Any agent that speaks MCP (Claude Code, Cursor, Cline,
 Continue, Roo Code, Codex) wires up from one config line. Landing page,
 pricing, and hosted usage live at **[getwebfetch.com](https://getwebfetch.com)**.
 
+Part of the [AshlrAI open-source ecosystem](https://github.com/ashlrai#the-open-source-ecosystem).
+
 ## Install
 
 | Surface       | One-liner |
