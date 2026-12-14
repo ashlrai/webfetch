@@ -81,6 +81,7 @@ describe("agent-pipeline recipe", () => {
       outDir,
       providers: ["wikimedia"],
       fetcher: stubFetch,
+      resolver: async () => [{ address: "93.184.215.14", family: 4 as const }],
       timeoutMs: 2_000,
     });
 

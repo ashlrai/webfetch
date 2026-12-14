@@ -14,6 +14,7 @@
  */
 
 import { Hono } from "hono";
+import { guardedFetch } from "webfetch-core";
 import { unitsFor } from "../../../shared/pricing.ts";
 import type { Env, RequestCtx } from "../env.ts";
 import { recordUsage } from "../metering.ts";
@@ -41,8 +42,7 @@ downloadRouter.post("/", async (c) => {
   if (!ssrfCheck.ok) return err(c, ssrfCheck.error, 400);
 
   try {
-    const res = await fetch(parsed.data.url, {
-      redirect: "follow",
+    const res = await guardedFetch(parsed.data.url, {
       headers: { "user-agent": "webfetch-cloud/1.0 (+https://getwebfetch.com)" },
     });
     if (!res.ok) {
