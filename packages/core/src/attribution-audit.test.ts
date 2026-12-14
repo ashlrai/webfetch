@@ -457,11 +457,11 @@ describe("validateAttributionLine — author and format validation", () => {
 
   test("network error on URL check → URL issue reported with message", async () => {
     const result = await validateAttributionLine(
-      "Photo by Jane Doe — https://unreachable.internal/license",
+      "Photo by Jane Doe — https://unreachable.example.com/license",
       { resolver: publicResolver, fetcher: networkErrorFetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
     );
     expect(result.valid).toBe(false);
-    expect(result.issues.some((i) => i.includes("check failed"))).toBe(true);
+    expect(result.issues.some((i) => i.includes("Network request failed"))).toBe(true);
   });
 
   test("checkLicenseUrl:false skips URL check even with real URL", async () => {

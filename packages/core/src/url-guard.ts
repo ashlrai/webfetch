@@ -24,9 +24,15 @@ export interface ResolvedAddress {
 export type Resolver = (hostname: string) => Promise<ResolvedAddress[]>;
 
 export class UrlBlockedError extends Error {
-  constructor(message: string) {
+  /**
+   * "blocked": the destination is not allowed. "redirect-limit": every hop
+   * was allowed but the chain exceeded maxRedirects.
+   */
+  readonly kind: "blocked" | "redirect-limit";
+  constructor(message: string, kind: "blocked" | "redirect-limit" = "blocked") {
     super(message);
     this.name = "UrlBlockedError";
+    this.kind = kind;
   }
 }
 
@@ -351,18 +357,64 @@ export async function guardedFetch(
   if (method !== "GET" && method !== "HEAD") {
     throw new UrlBlockedError(`guardedFetch supports GET and HEAD only, got ${method}`);
   }
+  const signal = init.signal ?? undefined;
+  let headers = new Headers(init.headers ?? {});
   let current = raw;
+  let origin: string | null = null;
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const target = await resolvePublicUrl(current, { resolver: opts.resolver });
+    throwIfAborted(signal);
+    const target = await abortable(resolvePublicUrl(current, { resolver: opts.resolver }), signal);
+    throwIfAborted(signal);
     opts.onHop?.(target.url.toString());
-    const resp = await sendOnce(target, method, init, opts);
+    if (origin !== null && origin !== target.url.origin) {
+      // Same rule as fetch(): origin-scoped credentials never follow a
+      // cross-origin redirect, and are not restored on later hops.
+      headers = new Headers(headers);
+      for (const h of CROSS_ORIGIN_STRIPPED_HEADERS) headers.delete(h);
+    }
+    origin = target.url.origin;
+    const resp = await sendOnce(target, method, { ...init, headers }, opts);
     if (!isRedirectStatus(resp.status) || opts.redirect === "manual") return resp;
     const location = resp.headers.get("location");
     if (!location) return resp;
     await resp.body?.cancel().catch(() => undefined);
     current = new URL(location, target.url).toString();
   }
-  throw new UrlBlockedError(`too many redirects (>${maxRedirects})`);
+  throw new UrlBlockedError(`too many redirects (>${maxRedirects})`, "redirect-limit");
+}
+
+const CROSS_ORIGIN_STRIPPED_HEADERS = ["authorization", "cookie", "proxy-authorization"];
+
+function abortError(signal: AbortSignal): Error {
+  const reason = (signal as { reason?: unknown }).reason;
+  if (reason instanceof Error) return reason;
+  const e = new Error("The operation was aborted");
+  e.name = "AbortError";
+  return e;
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw abortError(signal);
+}
+
+/** Stop waiting on a promise (e.g. a DNS lookup) once the signal aborts. */
+function abortable<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return p;
+  if (signal.aborted) return Promise.reject(abortError(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
 }
 
 async function sendOnce(
@@ -375,9 +427,9 @@ async function sendOnce(
   if (opts.fetcher) {
     return opts.fetcher(href, { ...init, method, redirect: "manual" });
   }
-  if (target.addresses.length === 0) {
-    // Workers runtime: no resolver is exposed and egress cannot reach
-    // private networks; still never let the platform follow redirects.
+  if (isWorkersRuntime()) {
+    // Workers expose no resolver and no node:http client; Cloudflare egress
+    // cannot reach private networks. Never let the platform follow redirects.
     return fetch(href, { ...init, method, redirect: "manual" });
   }
   return requestPinned(target, method, init, opts.timeoutMs ?? 30_000);
@@ -422,7 +474,7 @@ export async function requestPinned(
   const isHttps = target.url.protocol === "https:";
   const mod = isHttps ? await import("node:https") : await import("node:http");
   const zlib = await import("node:zlib");
-  const { Readable } = await import("node:stream");
+  const { Readable, pipeline } = await import("node:stream");
   const pinned = target.addresses;
 
   const headers: Record<string, string> = {};
@@ -443,38 +495,52 @@ export async function requestPinned(
         method,
         headers,
         lookup: lookup as never,
+        // No keep-alive pooling: a pooled socket could still be connected to
+        // an address from an earlier DNS answer.
+        agent: false,
         signal: init.signal ?? undefined,
         timeout: timeoutMs,
       },
       (res) => {
-        const status = res.statusCode ?? 0;
-        const outHeaders = new Headers();
-        for (const [k, v] of Object.entries(res.headers)) {
-          if (v === undefined) continue;
-          if (Array.isArray(v)) for (const item of v) outHeaders.append(k, item);
-          else outHeaders.set(k, String(v));
+        try {
+          const status = res.statusCode ?? 0;
+          const outHeaders = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (v === undefined) continue;
+            if (Array.isArray(v)) for (const item of v) outHeaders.append(k, item);
+            else outHeaders.set(k, String(v));
+          }
+          const init = { status, statusText: res.statusMessage, headers: outHeaders };
+          const noBody = method === "HEAD" || status === 204 || status === 205 || status === 304;
+          if (noBody) {
+            res.resume();
+            resolve(new Response(null, init));
+            return;
+          }
+          const enc = (outHeaders.get("content-encoding") ?? "").trim().toLowerCase();
+          const decoder =
+            enc === "gzip" || enc === "x-gzip"
+              ? zlib.createGunzip()
+              : enc === "deflate"
+                ? zlib.createInflate()
+                : enc === "br"
+                  ? zlib.createBrotliDecompress()
+                  : null;
+          let stream: InstanceType<typeof Readable> = res;
+          if (decoder) {
+            // pipeline() propagates upstream errors and tears both sides down.
+            stream = pipeline(res, decoder, () => undefined) as unknown as InstanceType<
+              typeof Readable
+            >;
+            outHeaders.delete("content-encoding");
+            outHeaders.delete("content-length");
+          }
+          const body = Readable.toWeb(stream) as unknown as ReadableStream;
+          resolve(new Response(body, init));
+        } catch (e) {
+          res.destroy();
+          reject(e);
         }
-        const noBody = method === "HEAD" || status === 204 || status === 304;
-        if (noBody) {
-          res.resume();
-          resolve(
-            new Response(null, { status, statusText: res.statusMessage, headers: outHeaders }),
-          );
-          return;
-        }
-        let stream: NodeJS.ReadableStream = res;
-        const enc = (outHeaders.get("content-encoding") ?? "").trim().toLowerCase();
-        if (enc === "gzip" || enc === "x-gzip") stream = res.pipe(zlib.createGunzip());
-        else if (enc === "deflate") stream = res.pipe(zlib.createInflate());
-        else if (enc === "br") stream = res.pipe(zlib.createBrotliDecompress());
-        if (stream !== res) {
-          outHeaders.delete("content-encoding");
-          outHeaders.delete("content-length");
-        }
-        const body = Readable.toWeb(
-          stream as InstanceType<typeof Readable>,
-        ) as unknown as ReadableStream;
-        resolve(new Response(body, { status, statusText: res.statusMessage, headers: outHeaders }));
       },
     );
     req.on("timeout", () => req.destroy(new Error(`request timed out after ${timeoutMs}ms`)));

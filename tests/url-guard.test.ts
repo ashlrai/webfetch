@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installRequestGuard } from "../packages/browser/src/request-guard.ts";
+import { validateAttributionLine } from "../packages/core/src/attribution-audit.ts";
 import { DownloadError, downloadImage } from "../packages/core/src/download.ts";
 import { fetchWithLicense } from "../packages/core/src/fetch-with-license.ts";
 import { probePage } from "../packages/core/src/probe-page.ts";
@@ -418,33 +419,61 @@ describe("connection pinning (DNS rebinding)", () => {
 });
 
 describe("headless browser request guard", () => {
+  interface Fulfilled {
+    status: number;
+    headers: Record<string, string>;
+    body?: Uint8Array;
+  }
   interface FakeRoute {
-    request(): { url(): string };
-    continue(): Promise<void>;
+    request(): { url(): string; method(): string; headers(): Record<string, string> };
     abort(code?: string): Promise<void>;
+    fulfill(r: Fulfilled): Promise<void>;
   }
   type Handler = (route: FakeRoute) => Promise<void> | void;
   type WsHandler = (ws: { close(o?: unknown): void }) => unknown;
 
-  function fakePage() {
+  function fakeRoutable(opts: { ws?: boolean; initScript?: boolean } = {}) {
     let handler: Handler | undefined;
     let wsHandler: WsHandler | undefined;
-    return {
+    const initScripts: string[] = [];
+    const target = {
       async route(_pattern: string, h: Handler) {
         handler = h;
       },
-      async routeWebSocket(_p: RegExp, h: WsHandler) {
-        wsHandler = h;
+      ...(opts.ws === false
+        ? {}
+        : {
+            async routeWebSocket(_p: RegExp, h: WsHandler) {
+              wsHandler = h;
+            },
+          }),
+      ...(opts.initScript === false
+        ? {}
+        : {
+            async addInitScript(script: string) {
+              initScripts.push(script);
+            },
+          }),
+    };
+    return {
+      target,
+      initScripts,
+      get installed() {
+        return handler !== undefined;
       },
-      async request(url: string): Promise<"continue" | "abort"> {
-        let verdict: "continue" | "abort" = "abort";
+      async request(url: string, method = "GET"): Promise<"abort" | Fulfilled> {
+        let verdict: "abort" | Fulfilled = "abort";
         await handler?.({
-          request: () => ({ url: () => url }),
-          continue: async () => {
-            verdict = "continue";
-          },
+          request: () => ({
+            url: () => url,
+            method: () => method,
+            headers: () => ({ accept: "*/*" }),
+          }),
           abort: async () => {
             verdict = "abort";
+          },
+          fulfill: async (r) => {
+            verdict = r;
           },
         });
         return verdict;
@@ -461,32 +490,294 @@ describe("headless browser request guard", () => {
     };
   }
 
-  test("intercepts navigations and subresources with the same policy", async () => {
-    const page = fakePage();
-    const resolver = resolverFrom({
-      "cdn.example.com": [PUBLIC_V4],
-      "rebind.example.com": [PUBLIC_V4, "10.0.0.1"],
+  const resolver = resolverFrom({
+    "cdn.example.com": [PUBLIC_V4],
+    "rebind.example.com": [PUBLIC_V4, "10.0.0.1"],
+    "hop.example.com": [PUBLIC_V4],
+  });
+  const browserFetcher = (async (input: RequestInfo | URL) => {
+    const u = String(input);
+    if (u.startsWith("https://hop.example.com")) {
+      return new Response(null, { status: 302, headers: { location: "http://127.0.0.1:8080/" } });
+    }
+    return new Response("img-bytes", {
+      status: 200,
+      headers: { "content-type": "image/png", "content-encoding": "gzip" },
     });
-    await installRequestGuard(page, { resolver });
-    expect(await page.request("https://cdn.example.com/a.jpg")).toBe("continue");
-    expect(await page.request("https://rebind.example.com/")).toBe("abort");
-    expect(await page.request("http://169.254.169.254/latest/meta-data/")).toBe("abort");
-    expect(await page.request("http://2130706433/")).toBe("abort");
-    expect(await page.request("http://localhost:3000/")).toBe("abort");
+  }) as unknown as typeof fetch;
+
+  test("fulfills public requests itself and refuses everything else", async () => {
+    const ctx = fakeRoutable();
+    await installRequestGuard({ context: () => ctx.target }, { resolver, fetcher: browserFetcher });
+    const ok = await ctx.request("https://cdn.example.com/a.png");
+    expect(ok).not.toBe("abort");
+    if (ok !== "abort") {
+      expect(ok.status).toBe(200);
+      expect(new TextDecoder().decode(ok.body)).toBe("img-bytes");
+      expect(ok.headers["content-encoding"]).toBeUndefined();
+    }
+    expect(await ctx.request("https://rebind.example.com/")).toBe("abort");
+    expect(await ctx.request("http://169.254.169.254/latest/meta-data/")).toBe("abort");
+    expect(await ctx.request("http://2130706433/")).toBe("abort");
+    expect(await ctx.request("http://localhost:3000/")).toBe("abort");
     for (const url of [
       "file:///etc/passwd",
       "data:text/html,x",
       "chrome://settings",
       "ftp://example.com/",
     ]) {
-      expect(await page.request(url)).toBe("abort");
+      expect(await ctx.request(url)).toBe("abort");
     }
-    expect(await page.ws()).toBe(true);
+    expect(await ctx.request("https://cdn.example.com/form", "POST")).toBe("abort");
+    expect(await ctx.ws()).toBe(true);
+    expect(ctx.initScripts.length).toBe(1);
   });
 
-  test("refuses a page that cannot intercept requests", async () => {
+  test("a redirect to a private address inside the browser is refused", async () => {
+    const ctx = fakeRoutable();
+    await installRequestGuard({ context: () => ctx.target }, { resolver, fetcher: browserFetcher });
+    expect(await ctx.request("https://hop.example.com/start")).toBe("abort");
+  });
+
+  test("prefers the context so popups are covered, and installs once per context", async () => {
+    const ctx = fakeRoutable();
+    const page = fakeRoutable();
+    const guarded = { ...page.target, context: () => ctx.target };
+    await installRequestGuard(guarded, { resolver, fetcher: browserFetcher });
+    await installRequestGuard(guarded, { resolver, fetcher: browserFetcher });
+    expect(ctx.installed).toBe(true);
+    expect(page.installed).toBe(false);
+    expect(ctx.initScripts.length).toBe(1);
+  });
+
+  test("page-only interception closes popups", async () => {
+    const page = fakeRoutable();
+    let popupListener: ((p: { close(): Promise<void> }) => void) | undefined;
+    await installRequestGuard(
+      {
+        ...page.target,
+        on: (_event: "popup", l: (p: { close(): Promise<void> }) => void) => {
+          popupListener = l;
+        },
+      },
+      { resolver, fetcher: browserFetcher },
+    );
+    let closed = false;
+    popupListener?.({
+      close: async () => {
+        closed = true;
+      },
+    });
+    expect(page.installed).toBe(true);
+    expect(closed).toBe(true);
+  });
+
+  test("falls back to an init script when routeWebSocket is missing", async () => {
+    const ctx = fakeRoutable({ ws: false });
+    await installRequestGuard({ context: () => ctx.target }, { resolver });
+    expect(ctx.initScripts[0]).toContain("WebSocket");
+  });
+
+  test("refuses a page that cannot intercept requests or block WebSockets", async () => {
     await expect(installRequestGuard({}, { resolver: publicResolver })).rejects.toThrow(
       "request interception",
     );
+    const bare = fakeRoutable({ ws: false, initScript: false });
+    await expect(
+      installRequestGuard({ context: () => bare.target }, { resolver: publicResolver }),
+    ).rejects.toThrow("WebSockets");
+  });
+});
+
+describe("review hardening", () => {
+  test("Authorization and Cookie are dropped on a cross-origin redirect", async () => {
+    const seen: Array<{ url: string; auth: string | null; cookie: string | null }> = [];
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      seen.push({ url: String(input), auth: h.get("authorization"), cookie: h.get("cookie") });
+      if (String(input).includes("a.example.com/1")) {
+        return new Response(null, { status: 302, headers: { location: "/2" } });
+      }
+      if (String(input).includes("a.example.com/2")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://b.example.com/3" },
+        });
+      }
+      if (String(input).includes("b.example.com/3")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://a.example.com/4" },
+        });
+      }
+      return htmlResponse("ok");
+    }) as unknown as typeof fetch;
+    await guardedFetch(
+      "https://a.example.com/1",
+      { headers: { authorization: "Bearer placeholder", cookie: "a=b" } },
+      { fetcher, resolver: publicResolver },
+    );
+    expect(seen.map((s) => s.auth !== null)).toEqual([true, true, false, false]);
+    expect(seen.map((s) => s.cookie !== null)).toEqual([true, true, false, false]);
+  });
+
+  test("an aborted signal stops a pending DNS lookup", async () => {
+    const hanging: Resolver = () => new Promise(() => undefined);
+    const ac = new AbortController();
+    const p = guardedFetch(
+      "https://slow.example.com/",
+      { signal: ac.signal },
+      { resolver: hanging },
+    );
+    ac.abort();
+    await expect(p).rejects.toThrow();
+  });
+
+  test("redirect exhaustion is reported as kind redirect-limit", async () => {
+    const fetcher = (async (input: RequestInfo | URL) =>
+      new Response(null, {
+        status: 302,
+        headers: { location: `${String(input)}x` },
+      })) as unknown as typeof fetch;
+    const err = await guardedFetch(
+      "https://a.example.com/",
+      {},
+      { fetcher, resolver: publicResolver, maxRedirects: 1 },
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(UrlBlockedError);
+    expect((err as UrlBlockedError).kind).toBe("redirect-limit");
+  });
+
+  test("probePage does not fetch the page when robots.txt exceeds the redirect limit", async () => {
+    const hits: string[] = [];
+    const fetcher = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      hits.push(u);
+      if (u.includes("robots")) {
+        return new Response(null, { status: 302, headers: { location: `${u}x` } });
+      }
+      return htmlResponse('<img src="/a.jpg">');
+    }) as unknown as typeof fetch;
+    const out = await probePage("https://images.example.com/gallery", {
+      fetcher,
+      resolver: publicResolver,
+    });
+    expect(out.images).toEqual([]);
+    expect(out.warnings[0]).toContain("robots.txt could not be checked");
+    expect(hits.some((h) => h.endsWith("/gallery"))).toBe(false);
+  });
+
+  test("downloadImage keeps kind redirect for a 3xx without Location", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "wf-guard-"));
+    const fetcher = (async () => new Response(null, { status: 302 })) as unknown as typeof fetch;
+    const err = await downloadImage("https://img.example.com/a.png", {
+      fetcher,
+      resolver: publicResolver,
+      cacheDir,
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(DownloadError);
+    expect((err as DownloadError).kind).toBe("redirect");
+  });
+
+  test("fetchWithLicense falls back to GET when only HEAD exhausts redirects", async () => {
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? "GET") === "HEAD") {
+        return new Response(null, { status: 302, headers: { location: `${String(input)}x` } });
+      }
+      return htmlResponse(
+        '<link rel="license" href="https://creativecommons.org/licenses/by/4.0/">',
+      );
+    }) as unknown as typeof fetch;
+    const out = await fetchWithLicense("https://page.example.com/", {
+      fetcher,
+      resolver: publicResolver,
+    });
+    expect(out.license).toBe("CC_BY");
+  });
+
+  test("attribution check rejects a redirect with no Location", async () => {
+    let calls = 0;
+    const fetcher = (async () => {
+      calls++;
+      return calls === 1
+        ? new Response(null, { status: 302 })
+        : new Response(null, { status: 200 });
+    }) as unknown as typeof fetch;
+    const r = await validateAttributionLine("Photo by Jane Doe, https://lic.example.com/l", {
+      fetcher,
+      resolver: publicResolver,
+    });
+    expect(r.issues.some((i) => i.includes("without a Location"))).toBe(true);
+  });
+
+  test("attribution check requires HTTPS on every later redirect hop", async () => {
+    const fetcher = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.endsWith("/l"))
+        return new Response(null, { status: 301, headers: { location: "/next" } });
+      if (u.endsWith("/next")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://lic.example.com/plain" },
+        });
+      }
+      return new Response(null, { status: 200 });
+    }) as unknown as typeof fetch;
+    const r = await validateAttributionLine("Photo by Jane Doe, https://lic.example.com/l", {
+      fetcher,
+      resolver: publicResolver,
+    });
+    expect(r.valid).toBe(false);
+    expect(r.issues.some((i) => i.includes("plain HTTP"))).toBe(true);
+  });
+
+  test("requestPinned returns a null body for 205 instead of crashing", async () => {
+    const server = createServer((_req, res) => {
+      res.statusCode = 205;
+      res.end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const resp = await requestPinned(
+        {
+          url: new URL(`http://reset.example.invalid:${port}/`),
+          host: "reset.example.invalid",
+          addresses: [{ address: "127.0.0.1", family: 4 }],
+        },
+        "GET",
+        {},
+        5_000,
+      );
+      expect(resp.status).toBe(205);
+      expect(resp.body).toBeNull();
+    } finally {
+      server.close();
+    }
+  });
+
+  test("requestPinned decodes gzip bodies", async () => {
+    const { gzipSync } = await import("node:zlib");
+    const server = createServer((_req, res) => {
+      res.setHeader("content-encoding", "gzip");
+      res.end(gzipSync(Buffer.from("hello gzip")));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const resp = await requestPinned(
+        {
+          url: new URL(`http://gz.example.invalid:${port}/`),
+          host: "gz.example.invalid",
+          addresses: [{ address: "127.0.0.1", family: 4 }],
+        },
+        "GET",
+        {},
+        5_000,
+      );
+      expect(await resp.text()).toBe("hello gzip");
+    } finally {
+      server.close();
+    }
   });
 });

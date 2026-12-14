@@ -10,7 +10,13 @@
 
 import { defaultCacheDir, readCache, writeCache } from "./cache.ts";
 import type { Fetcher } from "./types.ts";
-import { type Resolver, UrlBlockedError, checkUrlSyntax, guardedFetch } from "./url-guard.ts";
+import {
+  type Resolver,
+  UrlBlockedError,
+  checkUrlSyntax,
+  guardedFetch,
+  isRedirectStatus,
+} from "./url-guard.ts";
 
 const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 
@@ -74,7 +80,7 @@ export async function downloadImage(
   // metadata endpoints (e.g. 169.254.169.254). See SECURITY-AUDIT-REPORT.md.
   const publicUrl = assertPublicHttpUrl(url);
   if (!publicUrl.ok) throw new DownloadError(publicUrl.error, "blocked-host");
-  let currentUrl = url;
+  const currentUrl = url;
   const host = safeHost(currentUrl);
   if (!host) throw new DownloadError(`invalid url: ${url}`, "network");
   if (HOST_BLOCKLIST.has(host)) throw new DownloadError(`host blocked: ${host}`, "blocked-host");
@@ -155,8 +161,9 @@ async function fetchWithValidatedRedirects(
     resolver?: Resolver;
   },
 ): Promise<Response> {
+  let resp: Response;
   try {
-    return await guardedFetch(
+    resp = await guardedFetch(
       url,
       { headers: opts.headers, signal: opts.signal },
       {
@@ -168,11 +175,14 @@ async function fetchWithValidatedRedirects(
     );
   } catch (e) {
     if (e instanceof UrlBlockedError) {
-      const kind = e.message.startsWith("too many redirects") ? "redirect" : "blocked-host";
-      throw new DownloadError(e.message, kind);
+      throw new DownloadError(e.message, e.kind === "redirect-limit" ? "redirect" : "blocked-host");
     }
     throw e;
   }
+  if (isRedirectStatus(resp.status)) {
+    throw new DownloadError(`redirect ${resp.status} without location`, "redirect");
+  }
+  return resp;
 }
 
 function assertNotBlockedByEnv(url: string): void {

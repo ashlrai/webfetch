@@ -445,7 +445,10 @@ async function checkUrl(
     );
     // 3xx with Location: http:// counts as redirect-to-HTTP
     if (resp.status >= 300 && resp.status < 400) {
-      const loc = resp.headers.get("location") ?? "";
+      const loc = (resp.headers.get("location") ?? "").trim();
+      if (!loc) {
+        return { ok: false, issue: `URL "${url}" redirects without a Location header.` };
+      }
       if (loc.startsWith("http://")) {
         return {
           ok: false,
@@ -457,7 +460,16 @@ async function checkUrl(
       const final = await guardedFetch(
         new URL(loc, url).toString(),
         { method: "HEAD", signal: AbortSignal.timeout(5000) },
-        { fetcher, resolver },
+        {
+          fetcher,
+          resolver,
+          // HTTPS is required on every later hop too.
+          onHop: (hop) => {
+            if (!hop.startsWith("https://")) {
+              throw new Error(`redirects to plain HTTP "${hop}"`);
+            }
+          },
+        },
       );
       if (final.status !== 200) {
         return {

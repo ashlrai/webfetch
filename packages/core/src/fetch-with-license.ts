@@ -58,7 +58,9 @@ export async function fetchWithLicense(
       guard,
     );
   } catch (e) {
-    if (e instanceof UrlBlockedError) throw e;
+    // A blocked destination is final. Redirect exhaustion on HEAD falls
+    // through to GET, which is validated again hop by hop.
+    if (e instanceof UrlBlockedError && e.kind !== "redirect-limit") throw e;
     // Some servers disallow HEAD; fall through to GET.
     head = new Response(null);
   }

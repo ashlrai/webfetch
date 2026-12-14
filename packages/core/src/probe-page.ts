@@ -6,7 +6,7 @@
 import { assertPublicHttpUrl } from "./download.ts";
 import { heuristicLicenseFromUrl } from "./license.ts";
 import type { Fetcher, ImageCandidate } from "./types.ts";
-import { type Resolver, guardedFetch } from "./url-guard.ts";
+import { type Resolver, UrlBlockedError, guardedFetch } from "./url-guard.ts";
 
 export interface ProbePageOptions {
   fetcher?: Fetcher;
@@ -29,9 +29,16 @@ export async function probePage(
   if (!publicUrl.ok) throw new Error(publicUrl.error);
 
   if (opts.respectRobots !== false) {
-    const allowed = await robotsAllows(url, ua, guard, opts.signal);
-    if (!allowed) {
+    const robots = await robotsAllows(url, ua, guard, opts.signal);
+    if (robots === "disallowed") {
       return { page: url, images: [], warnings: ["blocked by robots.txt"] };
+    }
+    if (robots === "unverified") {
+      return {
+        page: url,
+        images: [],
+        warnings: ["robots.txt could not be checked (too many redirects); page not fetched"],
+      };
     }
   }
 
@@ -113,7 +120,7 @@ async function robotsAllows(
   ua: string,
   guard: { fetcher?: Fetcher; resolver?: Resolver },
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<"allowed" | "disallowed" | "unverified"> {
   try {
     const u = new URL(url);
     const resp = await guardedFetch(
@@ -121,7 +128,7 @@ async function robotsAllows(
       { headers: { "User-Agent": ua }, signal },
       guard,
     );
-    if (!resp.ok) return true;
+    if (!resp.ok) return "allowed";
     const txt = await resp.text();
     // Very small robots parser: look for a section that disallows our path.
     const path = u.pathname || "/";
@@ -134,10 +141,13 @@ async function robotsAllows(
       if (!k || v === undefined) continue;
       if (k.toLowerCase() === "user-agent")
         active = v === "*" || ua.toLowerCase().includes(v.toLowerCase());
-      if (active && k.toLowerCase() === "disallow" && v && path.startsWith(v)) return false;
+      if (active && k.toLowerCase() === "disallow" && v && path.startsWith(v)) return "disallowed";
     }
-    return true;
-  } catch {
-    return true; // fail-open on robots fetch errors; we're not a crawler at scale
+    return "allowed";
+  } catch (e) {
+    // A robots.txt chain longer than the redirect limit may still end in a
+    // Disallow rule, so do not treat it as permission.
+    if (e instanceof UrlBlockedError && e.kind === "redirect-limit") return "unverified";
+    return "allowed"; // fail-open on robots fetch errors; we're not a crawler at scale
   }
 }
