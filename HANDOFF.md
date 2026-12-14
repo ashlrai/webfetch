@@ -88,4 +88,4 @@ This is the do-this list. See LAUNCH.md for detailed runbook, per-step rollback,
 - Full runbook: `LAUNCH.md` (every step, every rollback)
 - Release process: `RELEASING.md`
 - Preflight gate: `bash scripts/preflight.sh` (must exit 0 before step 4)
-- Security contact: `security@getwebfetch.com`
+- Security contact: GitHub private vulnerability reporting (Security tab, "Report a vulnerability") or `mason@ashlr.ai`; see `SECURITY.md`

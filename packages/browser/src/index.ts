@@ -24,6 +24,7 @@ import { extractGoogleImages } from "./extractors/google-images.ts";
 import { extractPinterest } from "./extractors/pinterest.ts";
 import { extractTwitter } from "./extractors/twitter.ts";
 import { type BrowserBucket, createBrowserBucket } from "./rate-limit.ts";
+import { type GuardablePage, assertNavigable, installRequestGuard } from "./request-guard.ts";
 import { getStack, pickStack } from "./router.ts";
 import type { Stack, StackPage, StackSession } from "./stacks/contract.ts";
 import {
@@ -81,6 +82,9 @@ function log(opts: BrowserOptions, ev: Omit<BrowserLogEvent, "at">): void {
 async function withPage<T>(session: StackSession, fn: (page: StackPage) => Promise<T>): Promise<T> {
   const page = await session.newPage();
   try {
+    // SECURITY (CWE-918): every request the page makes is checked before it
+    // leaves the browser; pages that cannot be intercepted are refused.
+    await installRequestGuard(page as unknown as GuardablePage);
     return await fn(page);
   } finally {
     await page.close().catch(() => undefined);
@@ -114,6 +118,7 @@ export function createBrowserProvider(opts: BrowserOptions): BrowserProvider {
     parse: (html: string, url: string) => ImageCandidate[],
     searchOpts: SearchImagesOptions | ExtractPageOptions = {},
   ): Promise<ImageCandidate[]> {
+    await assertNavigable(url);
     await bucket.take();
     const sess = await ensureSession();
     const limit = (searchOpts as SearchImagesOptions).limit;

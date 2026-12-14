@@ -21,6 +21,10 @@ import {
 } from "./attribution-audit.ts";
 import type { LicenseAuditSource, LicenseAuditTrail } from "./attribution-audit.ts";
 
+/** Mock DNS: every hostname resolves to a public address. No real lookups in tests. */
+const publicResolver = async (_host: string) => [{ address: "93.184.215.14", family: 4 as const }];
+
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -427,7 +431,7 @@ describe("validateAttributionLine — author and format validation", () => {
   test("HTTPS URL returning 200 → no URL issue (with injectable fetcher)", async () => {
     const result = await validateAttributionLine(
       "Photo by Jane Doe, licensed CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/",
-      { fetcher: ok200Fetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
+      { resolver: publicResolver, fetcher: ok200Fetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
     );
     // URL check passes (200). Author check passes. Length OK.
     expect(result.valid).toBe(true);
@@ -436,7 +440,7 @@ describe("validateAttributionLine — author and format validation", () => {
   test("HTTPS URL returning 404 → URL issue reported", async () => {
     const result = await validateAttributionLine(
       "Photo by Jane Doe, licensed CC BY 4.0 — https://missing.example.com/license",
-      { fetcher: notFoundFetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
+      { resolver: publicResolver, fetcher: notFoundFetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
     );
     expect(result.valid).toBe(false);
     expect(result.issues.some((i) => i.includes("404"))).toBe(true);
@@ -445,7 +449,7 @@ describe("validateAttributionLine — author and format validation", () => {
   test("HTTPS URL redirecting to HTTP → URL issue reported", async () => {
     const result = await validateAttributionLine(
       "Photo by Jane Doe — https://redirect-to-http.example.com/license",
-      { fetcher: httpRedirectFetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
+      { resolver: publicResolver, fetcher: httpRedirectFetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
     );
     expect(result.valid).toBe(false);
     expect(result.issues.some((i) => i.toLowerCase().includes("http"))).toBe(true);
@@ -454,7 +458,7 @@ describe("validateAttributionLine — author and format validation", () => {
   test("network error on URL check → URL issue reported with message", async () => {
     const result = await validateAttributionLine(
       "Photo by Jane Doe — https://unreachable.internal/license",
-      { fetcher: networkErrorFetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
+      { resolver: publicResolver, fetcher: networkErrorFetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
     );
     expect(result.valid).toBe(false);
     expect(result.issues.some((i) => i.includes("check failed"))).toBe(true);
@@ -464,7 +468,7 @@ describe("validateAttributionLine — author and format validation", () => {
     // With checkLicenseUrl=false, no fetch is done — the 404 fetcher is not called.
     const result = await validateAttributionLine(
       "Photo by Jane Doe — https://whatever.example.com/license",
-      { fetcher: notFoundFetcher, checkLicenseUrl: false, checkSourcePageUrl: false },
+      { resolver: publicResolver, fetcher: notFoundFetcher, checkLicenseUrl: false, checkSourcePageUrl: false },
     );
     // No URL-related issues (length and author are fine).
     const urlIssues = result.issues.filter((i) => i.includes("404") || i.includes("check failed"));
@@ -482,7 +486,7 @@ describe("validateAttributionLine — author and format validation", () => {
     }) as MockFetch as typeof fetch;
     const result = await validateAttributionLine(
       "Photo by Jane Doe — https://good.example.com/license, https://bad.example.com/page",
-      { fetcher: mixedFetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
+      { resolver: publicResolver, fetcher: mixedFetcher, checkLicenseUrl: true, checkSourcePageUrl: true },
     );
     expect(callCount).toBeGreaterThanOrEqual(2);
     expect(result.issues.some((i) => i.includes("404"))).toBe(true);

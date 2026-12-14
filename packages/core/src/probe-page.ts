@@ -6,6 +6,7 @@
 import { assertPublicHttpUrl } from "./download.ts";
 import { heuristicLicenseFromUrl } from "./license.ts";
 import type { Fetcher, ImageCandidate } from "./types.ts";
+import { type Resolver, guardedFetch } from "./url-guard.ts";
 
 export interface ProbePageOptions {
   fetcher?: Fetcher;
@@ -13,29 +14,32 @@ export interface ProbePageOptions {
   signal?: AbortSignal;
   /** Respect robots.txt — on by default. */
   respectRobots?: boolean;
+  /** DNS resolver override (tests). Defaults to the system resolver. */
+  resolver?: Resolver;
 }
 
 export async function probePage(
   url: string,
   opts: ProbePageOptions = {},
 ): Promise<{ page: string; images: ImageCandidate[]; warnings: string[] }> {
-  const fetcher = opts.fetcher ?? fetch;
+  const guard = { fetcher: opts.fetcher, resolver: opts.resolver };
   const ua = opts.userAgent ?? "webfetch-mcp/0.1";
   const warnings: string[] = [];
   const publicUrl = assertPublicHttpUrl(url);
   if (!publicUrl.ok) throw new Error(publicUrl.error);
 
   if (opts.respectRobots !== false) {
-    const allowed = await robotsAllows(url, ua, fetcher, opts.signal);
+    const allowed = await robotsAllows(url, ua, guard, opts.signal);
     if (!allowed) {
       return { page: url, images: [], warnings: ["blocked by robots.txt"] };
     }
   }
 
-  const resp = await fetcher(url, {
-    headers: { "User-Agent": ua, Accept: "text/html" },
-    signal: opts.signal,
-  });
+  const resp = await guardedFetch(
+    url,
+    { headers: { "User-Agent": ua, Accept: "text/html" }, signal: opts.signal },
+    guard,
+  );
   if (!resp.ok) throw new Error(`probe http ${resp.status}`);
   const html = await resp.text();
   return { page: url, images: extractImages(html, url), warnings };
@@ -107,12 +111,16 @@ function resolveUrl(src: string, base: string): string | null {
 async function robotsAllows(
   url: string,
   ua: string,
-  fetcher: Fetcher,
+  guard: { fetcher?: Fetcher; resolver?: Resolver },
   signal?: AbortSignal,
 ): Promise<boolean> {
   try {
     const u = new URL(url);
-    const resp = await fetcher(`${u.origin}/robots.txt`, { headers: { "User-Agent": ua }, signal });
+    const resp = await guardedFetch(
+      `${u.origin}/robots.txt`,
+      { headers: { "User-Agent": ua }, signal },
+      guard,
+    );
     if (!resp.ok) return true;
     const txt = await resp.text();
     // Very small robots parser: look for a section that disallows our path.
