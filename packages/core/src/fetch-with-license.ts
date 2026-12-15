@@ -15,12 +15,15 @@ import { buildAttribution, coerceLicense, heuristicLicenseFromUrl } from "./lice
 import { type EmbeddedMetadata, readImageMetadata } from "./metadata-reader.ts";
 import type { Fetcher, License } from "./types.ts";
 import { defaultUserAgent } from "./user-agent.ts";
+import { type Resolver, UrlBlockedError, guardedFetch } from "./url-guard.ts";
 
 export interface FetchWithLicenseOptions {
   probe?: boolean; // if true, also attempt to fetch bytes
   fetcher?: Fetcher;
   userAgent?: string;
   signal?: AbortSignal;
+  /** DNS resolver override (tests). Defaults to the system resolver. */
+  resolver?: Resolver;
 }
 
 export interface FetchWithLicenseResult {
@@ -42,19 +45,23 @@ export async function fetchWithLicense(
   url: string,
   opts: FetchWithLicenseOptions = {},
 ): Promise<FetchWithLicenseResult> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher;
+  const guard = { fetcher, resolver: opts.resolver };
   const ua = opts.userAgent ?? defaultUserAgent();
   const publicUrl = assertPublicHttpUrl(url);
   if (!publicUrl.ok) throw new Error(publicUrl.error);
   // Probe the URL shallowly to see if it's an image.
   let head: Response;
   try {
-    head = await fetcher(url, {
-      method: "HEAD",
-      headers: { "User-Agent": ua },
-      signal: opts.signal,
-    });
-  } catch {
+    head = await guardedFetch(
+      url,
+      { method: "HEAD", headers: { "User-Agent": ua }, signal: opts.signal },
+      guard,
+    );
+  } catch (e) {
+    // A blocked destination is final. Redirect exhaustion on HEAD falls
+    // through to GET, which is validated again hop by hop.
+    if (e instanceof UrlBlockedError && e.kind !== "redirect-limit") throw e;
     // Some servers disallow HEAD; fall through to GET.
     head = new Response(null);
   }
@@ -69,7 +76,12 @@ export async function fetchWithLicense(
       attributionLine: buildAttribution({ license: heur.license, sourceUrl: url }),
     };
     if (opts.probe) {
-      const dl = await downloadImage(url, { fetcher, userAgent: ua, signal: opts.signal });
+      const dl = await downloadImage(url, {
+        fetcher,
+        resolver: opts.resolver,
+        userAgent: ua,
+        signal: opts.signal,
+      });
       res.bytes = dl.bytes;
       res.mime = dl.mime;
       res.sha256 = dl.sha256;
@@ -98,10 +110,11 @@ export async function fetchWithLicense(
   }
 
   // Treat as webpage: fetch HTML and extract hints.
-  const resp = await fetcher(url, {
-    headers: { "User-Agent": ua, Accept: "text/html" },
-    signal: opts.signal,
-  });
+  const resp = await guardedFetch(
+    url,
+    { headers: { "User-Agent": ua, Accept: "text/html" }, signal: opts.signal },
+    guard,
+  );
   if (!resp.ok) {
     return { license: "UNKNOWN", confidence: 0, sourcePageUrl: url };
   }

@@ -7,7 +7,11 @@
 
 export * from "./types.ts";
 export { searchImages } from "./federation.ts";
-export { getFederationRepairPlan, detectPatterns, generateRecommendations } from "./federation-repair.ts";
+export {
+  getFederationRepairPlan,
+  detectPatterns,
+  generateRecommendations,
+} from "./federation-repair.ts";
 export type { FederationContext, FailurePattern } from "./federation-repair.ts";
 export { computeFederationFallback } from "./federation-fallback.ts";
 export type {
@@ -25,6 +29,21 @@ export {
 } from "./semantic-clustering.ts";
 export { pickBest, rankAll, refineSearchResults, extractPhashDedupeMetrics } from "./pick.ts";
 export { assertPublicHttpUrl, downloadImage, DownloadError } from "./download.ts";
+export {
+  checkUrlSyntax,
+  guardedFetch,
+  isBlockedAddress,
+  resolvePublicUrl,
+  systemResolver,
+  UrlBlockedError,
+} from "./url-guard.ts";
+export type {
+  GuardedFetchOptions,
+  ResolvedAddress,
+  ResolvedPublicUrl,
+  Resolver,
+  UrlSyntaxCheck,
+} from "./url-guard.ts";
 export { fetchWithLicense, parseHtmlLicense } from "./fetch-with-license.ts";
 export { probePage, extractImages } from "./probe-page.ts";
 export { findSimilar } from "./find-similar.ts";
@@ -87,7 +106,10 @@ export type {
 } from "./perceptual-hash.ts";
 export { readImageMetadata, parseXmp, parseIptc, parseExifBuffer } from "./metadata-reader.ts";
 export type { EmbeddedMetadata } from "./metadata-reader.ts";
-export { auditImageMetadata, levenshteinSimilarity as levenshteinSimilarityAudit } from "./image-metadata-audit.ts";
+export {
+  auditImageMetadata,
+  levenshteinSimilarity as levenshteinSimilarityAudit,
+} from "./image-metadata-audit.ts";
 export type {
   ImageMetadataAuditInput,
   ImageMetadataAuditResult,
@@ -416,9 +438,7 @@ export type {
   Fetcher as TelemetryFetcher,
 } from "./telemetry.ts";
 
-export {
-  validatePluginManifest,
-} from "./provider-plugin-manifest.ts";
+export { validatePluginManifest } from "./provider-plugin-manifest.ts";
 export type {
   PluginCapability,
   PluginAuth,
