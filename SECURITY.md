@@ -2,15 +2,16 @@
 
 ## Supported versions
 
-Only the **latest published release** of each `@webfetch/*` npm package is supported with security fixes. Older versions are not patched — please upgrade.
+Only the **latest published release** of each webfetch npm package is supported with security fixes. Older versions are not patched; please upgrade.
 
-| Package              | Supported |
-| -------------------- | --------- |
-| `@webfetch/core`     | latest    |
-| `@webfetch/cli`      | latest    |
-| `@webfetch/mcp`      | latest    |
-| `@webfetch/server`   | latest    |
-| previous minors      | no        |
+| Package             | Supported |
+| ------------------- | --------- |
+| `webfetch-core`     | latest    |
+| `getwebfetch` (CLI) | latest    |
+| `getwebfetch-mcp`   | latest    |
+| `webfetch-server`   | latest    |
+| `webfetch-browser`  | latest    |
+| previous versions   | no        |
 
 ## Reporting a vulnerability
 
@@ -18,12 +19,12 @@ Only the **latest published release** of each `@webfetch/*` npm package is suppo
 
 Report privately via either:
 
-1. **Email:** [security@getwebfetch.com](mailto:security@getwebfetch.com) (PGP key on request)
-2. **GitHub Security Advisory:** use the "Report a vulnerability" button under the [Security tab](https://github.com/ashlrai/webfetch/security/advisories/new) of this repo.
+1. **GitHub private vulnerability reporting (preferred):** open the [Security tab](https://github.com/ashlrai/webfetch/security) of this repo and click **"Report a vulnerability"**, or go straight to [the private report form](https://github.com/ashlrai/webfetch/security/advisories/new). Only maintainers can see the report.
+2. **Email:** [mason@ashlr.ai](mailto:mason@ashlr.ai)
 
 Please include:
 
-- Affected package + version (`npm ls @webfetch/core` etc.)
+- Affected package + version (`npm ls getwebfetch-mcp webfetch-core` etc.)
 - Reproduction steps or PoC
 - Impact assessment (what an attacker can do)
 - Any suggested remediation
@@ -46,7 +47,7 @@ We will request CVEs for confirmed vulnerabilities of moderate severity or highe
 
 **In scope**
 
-- All packages published under the `@webfetch/*` npm scope.
+- The npm packages published from this repository (`webfetch-core`, `getwebfetch`, `getwebfetch-mcp`, `webfetch-server`, `webfetch-browser`).
 - The hosted webfetch cloud API (`api.getwebfetch.com`).
 - The official Chrome / VS Code extensions in this repository.
 - Default-enabled provider adapters as shipped.

@@ -15,6 +15,10 @@ import type { LicenseAuditTrail } from "../packages/core/src/attribution-audit.t
 import { rankAll } from "../packages/core/src/pick.ts";
 import type { ImageCandidate } from "../packages/core/src/types.ts";
 
+/** Mock DNS: every hostname resolves to a public address. No real lookups in tests. */
+const publicResolver = async (_host: string) => [{ address: "93.184.215.14", family: 4 as const }];
+
+
 // ---------------------------------------------------------------------------
 // coerceLicenseWithTrail
 // ---------------------------------------------------------------------------
@@ -339,7 +343,7 @@ describe("validateAttributionLine — URL validation (mocked HTTP)", () => {
     const url = "https://creativecommons.org/licenses/by/4.0";
     const fetcher = mockFetcher({ [url]: 200 });
     const line = `Photo by Jane, licensed CC BY 4.0 — ${url}`;
-    const result = await validateAttributionLine(line, { fetcher });
+    const result = await validateAttributionLine(line, { fetcher, resolver: publicResolver });
     expect(result.issues.filter((i) => i.includes(url))).toHaveLength(0);
     expect(result.valid).toBe(true);
   });
@@ -348,7 +352,7 @@ describe("validateAttributionLine — URL validation (mocked HTTP)", () => {
     const url = "https://creativecommons.org/licenses/by/4.0";
     const fetcher = mockFetcher({ [url]: 404 });
     const line = `Photo by Jane, licensed CC BY 4.0 — ${url}`;
-    const result = await validateAttributionLine(line, { fetcher });
+    const result = await validateAttributionLine(line, { fetcher, resolver: publicResolver });
     expect(result.issues.some((i) => i.includes("404"))).toBe(true);
     expect(result.valid).toBe(false);
   });
@@ -357,7 +361,7 @@ describe("validateAttributionLine — URL validation (mocked HTTP)", () => {
     const url = "https://example.com/license";
     const fetcher = mockFetcher({ [url]: { status: 301, location: "http://example.com/license" } });
     const line = `Photo by Jane, licensed CC BY 4.0 — ${url}`;
-    const result = await validateAttributionLine(line, { fetcher });
+    const result = await validateAttributionLine(line, { fetcher, resolver: publicResolver });
     expect(result.issues.some((i) => i.toLowerCase().includes("http"))).toBe(true);
     expect(result.valid).toBe(false);
   });
@@ -365,7 +369,7 @@ describe("validateAttributionLine — URL validation (mocked HTTP)", () => {
   test("plain HTTP URL in attribution line fails immediately (no fetch needed)", async () => {
     const fetcher = mockFetcher({});
     const line = "Photo by Jane, licensed CC BY 4.0 — http://creativecommons.org/licenses/by/4.0";
-    const result = await validateAttributionLine(line, { fetcher, checkLicenseUrl: false });
+    const result = await validateAttributionLine(line, { fetcher, resolver: publicResolver, checkLicenseUrl: false });
     expect(result.issues.some((i) => i.includes("plain-HTTP"))).toBe(true);
     expect(result.valid).toBe(false);
   });
@@ -378,6 +382,7 @@ describe("validateAttributionLine — URL validation (mocked HTTP)", () => {
     const line = "Photo by Jane, licensed CC BY 4.0 — https://creativecommons.org/licenses/by/4.0";
     const result = await validateAttributionLine(line, {
       fetcher,
+      resolver: publicResolver,
       checkLicenseUrl: false,
       checkSourcePageUrl: false,
     });
@@ -390,7 +395,7 @@ describe("validateAttributionLine — URL validation (mocked HTTP)", () => {
     const urlB = "https://example.com/source-page";
     const fetcher = mockFetcher({ [urlA]: 200, [urlB]: 503 });
     const line = `Photo by Jane, licensed CC BY 4.0 — ${urlA} / source: ${urlB}`;
-    const result = await validateAttributionLine(line, { fetcher });
+    const result = await validateAttributionLine(line, { fetcher, resolver: publicResolver });
     expect(result.issues.some((i) => i.includes("503"))).toBe(true);
     expect(result.valid).toBe(false);
   });
@@ -400,7 +405,7 @@ describe("validateAttributionLine — URL validation (mocked HTTP)", () => {
     const fetcher = mockFetcher({ [url]: 200 });
     const line = `Photo by Alice Smith, licensed CC0 / Public Domain Dedication — ${url}`;
     expect(line.length).toBeLessThanOrEqual(280);
-    const result = await validateAttributionLine(line, { fetcher });
+    const result = await validateAttributionLine(line, { fetcher, resolver: publicResolver });
     expect(result.valid).toBe(true);
     expect(result.issues).toHaveLength(0);
   });

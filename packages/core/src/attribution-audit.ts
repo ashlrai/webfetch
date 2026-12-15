@@ -17,6 +17,7 @@
 
 import type { ImageCandidate, ProviderId } from "./types.ts";
 import type { License } from "./types.ts";
+import { type Resolver, guardedFetch } from "./url-guard.ts";
 
 // ---------------------------------------------------------------------------
 // Audit trail types
@@ -396,6 +397,8 @@ export interface AttributionValidationOptions {
    * Defaults to the global `fetch` when omitted.
    */
   fetcher?: typeof fetch;
+  /** DNS resolver override (tests). Defaults to the system resolver. */
+  resolver?: Resolver;
   /**
    * When false, skip the live HTTP check for the license URL embedded in the
    * attribution line. Useful in offline / unit-test contexts.
@@ -427,21 +430,25 @@ function extractUrls(line: string): string[] {
  */
 async function checkUrl(
   url: string,
-  fetcher: typeof fetch,
+  fetcher: typeof fetch | undefined,
+  resolver?: Resolver,
 ): Promise<{ ok: boolean; issue?: string }> {
   // Must be HTTPS
   if (!url.startsWith("https://")) {
     return { ok: false, issue: `URL "${url}" is not HTTPS.` };
   }
   try {
-    const resp = await fetcher(url, {
-      method: "HEAD",
-      redirect: "manual",
-      signal: AbortSignal.timeout(5000),
-    });
+    const resp = await guardedFetch(
+      url,
+      { method: "HEAD", signal: AbortSignal.timeout(5000) },
+      { fetcher, resolver, redirect: "manual" },
+    );
     // 3xx with Location: http:// counts as redirect-to-HTTP
     if (resp.status >= 300 && resp.status < 400) {
-      const loc = resp.headers.get("location") ?? "";
+      const loc = (resp.headers.get("location") ?? "").trim();
+      if (!loc) {
+        return { ok: false, issue: `URL "${url}" redirects without a Location header.` };
+      }
       if (loc.startsWith("http://")) {
         return {
           ok: false,
@@ -450,10 +457,20 @@ async function checkUrl(
       }
       // HTTPS redirect is fine — follow once to check final status.
       // Fetch the redirect target (`loc`), not the original `url`.
-      const final = await fetcher(loc, {
-        method: "HEAD",
-        signal: AbortSignal.timeout(5000),
-      });
+      const final = await guardedFetch(
+        new URL(loc, url).toString(),
+        { method: "HEAD", signal: AbortSignal.timeout(5000) },
+        {
+          fetcher,
+          resolver,
+          // HTTPS is required on every later hop too.
+          onHop: (hop) => {
+            if (!hop.startsWith("https://")) {
+              throw new Error(`redirects to plain HTTP "${hop}"`);
+            }
+          },
+        },
+      );
       if (final.status !== 200) {
         return {
           ok: false,
@@ -493,7 +510,8 @@ export async function validateAttributionLine(
   opts: AttributionValidationOptions = {},
 ): Promise<AttributionValidationResult> {
   const {
-    fetcher = fetch,
+    fetcher,
+    resolver,
     checkLicenseUrl = true,
     checkSourcePageUrl = true,
   } = opts;
@@ -527,7 +545,7 @@ export async function validateAttributionLine(
   if (checkLicenseUrl || checkSourcePageUrl) {
     const httpsUrls = extractUrls(candidate);
     for (const u of httpsUrls) {
-      const result = await checkUrl(u, fetcher);
+      const result = await checkUrl(u, fetcher, resolver);
       if (!result.ok && result.issue) {
         issues.push(result.issue);
       }
