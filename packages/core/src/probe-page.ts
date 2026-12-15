@@ -6,6 +6,7 @@
 import { assertPublicHttpUrl } from "./download.ts";
 import { heuristicLicenseFromUrl } from "./license.ts";
 import type { Fetcher, ImageCandidate } from "./types.ts";
+import { defaultUserAgent } from "./user-agent.ts";
 import { type Resolver, UrlBlockedError, guardedFetch } from "./url-guard.ts";
 
 export interface ProbePageOptions {
@@ -23,7 +24,7 @@ export async function probePage(
   opts: ProbePageOptions = {},
 ): Promise<{ page: string; images: ImageCandidate[]; warnings: string[] }> {
   const guard = { fetcher: opts.fetcher, resolver: opts.resolver };
-  const ua = opts.userAgent ?? "webfetch-mcp/0.1";
+  const ua = opts.userAgent ?? defaultUserAgent();
   const warnings: string[] = [];
   const publicUrl = assertPublicHttpUrl(url);
   if (!publicUrl.ok) throw new Error(publicUrl.error);
