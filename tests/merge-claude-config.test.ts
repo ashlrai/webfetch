@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -27,6 +27,7 @@ describe("install/merge-claude-config", () => {
   test("creates the file when missing", () => {
     expect(mergeWebfetchEntry(file, entry).status).toBe("created");
     expect(JSON.parse(readFileSync(file, "utf8")).mcpServers.webfetch).toEqual(entry);
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   test("preserves unrelated keys and servers, keeps user env, backs up", () => {
@@ -47,7 +48,12 @@ describe("install/merge-claude-config", () => {
     expect(json.oauthAccount).toEqual({ id: "x" });
     expect(json.mcpServers.other).toEqual({ command: "o", args: [] });
     expect(json.mcpServers.webfetch).toEqual({ ...entry, env: { PEXELS_API_KEY: "k" } });
-    expect(readdirSync(dir).some((f) => f.startsWith(".claude.json.bak."))).toBe(true);
+    const backup = readdirSync(dir).find((f) => f.startsWith(".claude.json.bak."));
+    expect(backup).toBeDefined();
+    if (process.platform !== "win32") {
+      expect(statSync(join(dir, backup!)).mode & 0o777).toBe(0o600);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
   });
 
   test("is idempotent (second run is a no-op without a new backup)", () => {
@@ -60,6 +66,14 @@ describe("install/merge-claude-config", () => {
     writeFileSync(file, "{ not json");
     expect(() => mergeWebfetchEntry(file, entry)).toThrow(/not valid JSON/);
     expect(readFileSync(file, "utf8")).toBe("{ not json");
+  });
+
+  test("refuses a symlink without changing its target", () => {
+    const target = join(dir, "target.json");
+    writeFileSync(target, "{}");
+    symlinkSync(target, file);
+    expect(() => mergeWebfetchEntry(file, entry)).toThrow(/not a regular file/);
+    expect(readFileSync(target, "utf8")).toBe("{}");
   });
 
   test("detects a legacy entry in ~/.claude/settings.json", () => {

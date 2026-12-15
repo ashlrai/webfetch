@@ -14,7 +14,8 @@
  * block on an existing webfetch entry, and writes a timestamped .bak first.
  */
 
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, linkSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -38,8 +39,10 @@ export type MergeResult = { status: "created" | "updated" | "unchanged"; path: s
 export function mergeWebfetchEntry(path: string, entry: McpEntry): MergeResult {
   let json: Record<string, any> = {};
   const existed = existsSync(path);
+  let raw = "";
   if (existed) {
-    const raw = readFileSync(path, "utf8");
+    if (!lstatSync(path).isFile()) throw new Error(`${path} is not a regular file; refusing to overwrite it.`);
+    raw = readFileSync(path, "utf8");
     try {
       json = raw.trim() ? JSON.parse(raw) : {};
     } catch {
@@ -50,6 +53,9 @@ export function mergeWebfetchEntry(path: string, entry: McpEntry): MergeResult {
     }
   }
   const servers: Record<string, any> = json.mcpServers ?? {};
+  if (typeof servers !== "object" || Array.isArray(servers)) {
+    throw new Error(`${path} does not have an object mcpServers entry.`);
+  }
   const prev = servers.webfetch;
   const next: McpEntry = {
     command: entry.command,
@@ -57,9 +63,20 @@ export function mergeWebfetchEntry(path: string, entry: McpEntry): MergeResult {
     ...(prev?.env ? { env: prev.env } : entry.env ? { env: entry.env } : {}),
   };
   if (prev && JSON.stringify(prev) === JSON.stringify(next)) return { status: "unchanged", path };
-  if (existed) copyFileSync(path, `${path}.bak.${Date.now()}`);
+  const suffix = randomUUID();
+  const staged = `${path}.tmp.${suffix}`;
   json.mcpServers = { ...servers, webfetch: next };
-  writeFileSync(path, `${JSON.stringify(json, null, 2)}\n`);
+  writeFileSync(staged, `${JSON.stringify(json, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+  try {
+    if (existed) {
+      writeFileSync(`${path}.bak.${Date.now()}.${suffix}`, raw, { flag: "wx", mode: 0o600 });
+      renameSync(staged, path);
+    } else {
+      linkSync(staged, path);
+    }
+  } finally {
+    if (existsSync(staged)) unlinkSync(staged);
+  }
   return { status: existed ? "updated" : "created", path };
 }
 
