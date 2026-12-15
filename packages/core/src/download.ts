@@ -10,6 +10,13 @@
 
 import { defaultCacheDir, readCache, writeCache } from "./cache.ts";
 import type { Fetcher } from "./types.ts";
+import {
+  type Resolver,
+  UrlBlockedError,
+  checkUrlSyntax,
+  guardedFetch,
+  isRedirectStatus,
+} from "./url-guard.ts";
 
 const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 
@@ -47,6 +54,8 @@ export interface DownloadOptions {
   allowNonImage?: boolean;
   userAgent?: string;
   maxRedirects?: number;
+  /** DNS resolver override (tests). Defaults to the system resolver. */
+  resolver?: Resolver;
 }
 
 export interface DownloadResult {
@@ -63,7 +72,7 @@ export async function downloadImage(
   opts: DownloadOptions = {},
 ): Promise<DownloadResult> {
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher;
   const cacheDir = opts.cacheDir ?? defaultCacheDir();
 
   // SECURITY (SA-010 / CWE-918): Reject non-http(s) schemes and private /
@@ -71,7 +80,7 @@ export async function downloadImage(
   // metadata endpoints (e.g. 169.254.169.254). See docs/internal/SECURITY-AUDIT-REPORT.md.
   const publicUrl = assertPublicHttpUrl(url);
   if (!publicUrl.ok) throw new DownloadError(publicUrl.error, "blocked-host");
-  let currentUrl = url;
+  const currentUrl = url;
   const host = safeHost(currentUrl);
   if (!host) throw new DownloadError(`invalid url: ${url}`, "network");
   if (HOST_BLOCKLIST.has(host)) throw new DownloadError(`host blocked: ${host}`, "blocked-host");
@@ -95,6 +104,7 @@ export async function downloadImage(
       headers,
       signal: opts.signal,
       maxRedirects: opts.maxRedirects ?? 5,
+      resolver: opts.resolver,
     });
   } catch (e) {
     if ((e as any)?.name === "AbortError") throw new DownloadError("aborted", "aborted");
@@ -143,37 +153,36 @@ export async function downloadImage(
 
 async function fetchWithValidatedRedirects(
   url: string,
-  fetcher: Fetcher,
-  opts: { headers: Record<string, string>; signal?: AbortSignal; maxRedirects: number },
+  fetcher: Fetcher | undefined,
+  opts: {
+    headers: Record<string, string>;
+    signal?: AbortSignal;
+    maxRedirects: number;
+    resolver?: Resolver;
+  },
 ): Promise<Response> {
-  let current = url;
-  for (let hop = 0; hop <= opts.maxRedirects; hop++) {
-    const check = assertPublicHttpUrl(current);
-    if (!check.ok) throw new DownloadError(`redirect blocked: ${check.error}`, "blocked-host");
-    assertNotBlockedByEnv(current);
-    const resp = await fetcher(current, {
-      headers: opts.headers,
-      signal: opts.signal,
-      redirect: "manual",
-    });
-    const finalUrl = (resp as Response).url;
-    if (finalUrl && finalUrl !== current) {
-      const finalCheck = assertPublicHttpUrl(finalUrl);
-      if (!finalCheck.ok) {
-        throw new DownloadError(`final url blocked: ${finalCheck.error}`, "blocked-host");
-      }
-      assertNotBlockedByEnv(finalUrl);
+  let resp: Response;
+  try {
+    resp = await guardedFetch(
+      url,
+      { headers: opts.headers, signal: opts.signal },
+      {
+        fetcher,
+        resolver: opts.resolver,
+        maxRedirects: opts.maxRedirects,
+        onHop: assertNotBlockedByEnv,
+      },
+    );
+  } catch (e) {
+    if (e instanceof UrlBlockedError) {
+      throw new DownloadError(e.message, e.kind === "redirect-limit" ? "redirect" : "blocked-host");
     }
-    if (!isRedirectStatus(resp.status)) return resp;
-    const location = resp.headers.get("location");
-    if (!location) throw new DownloadError(`redirect ${resp.status} without location`, "redirect");
-    current = new URL(location, current).toString();
+    throw e;
   }
-  throw new DownloadError(`too many redirects (>${opts.maxRedirects})`, "redirect");
-}
-
-function isRedirectStatus(status: number): boolean {
-  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+  if (isRedirectStatus(resp.status)) {
+    throw new DownloadError(`redirect ${resp.status} without location`, "redirect");
+  }
+  return resp;
 }
 
 function assertNotBlockedByEnv(url: string): void {
@@ -216,52 +225,11 @@ function safeHost(url: string): string | null {
 }
 
 /**
- * SA-010: best-effort private-IP / internal-host blocklist. Mirrors the cloud
- * worker guard in cloud/workers/src/ssrf.ts; kept inline here so the core
- * package has no cross-package dependency.
+ * SA-010: synchronous URL check (scheme, credentials, internal hostnames and
+ * IP literals). DNS-level checks and connection pinning happen in
+ * guardedFetch() (see url-guard.ts); this is the fast pre-check.
  */
 export function assertPublicHttpUrl(raw: string): PublicUrlCheck {
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return { ok: false, error: "invalid url" };
-  }
-  if (u.protocol !== "http:" && u.protocol !== "https:") {
-    return { ok: false, error: `disallowed url scheme: ${u.protocol}` };
-  }
-  const h = u.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
-  if (!h) return { ok: false, error: "missing host" };
-  if (isBlockedHostname(h)) return { ok: false, error: "host blocked by policy" };
-  return { ok: true, error: "" };
-}
-
-function parseIPv4(host: string): number[] | null {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!m) return null;
-  const parts = m.slice(1, 5).map(Number);
-  if (parts.some((n) => n < 0 || n > 255 || Number.isNaN(n))) return null;
-  return parts;
-}
-
-function isPrivateIPv4(parts: number[]): boolean {
-  const a = parts[0] ?? 0;
-  const b = parts[1] ?? 0;
-  if (a === 10 || a === 127 || a === 0) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a >= 224) return true;
-  return false;
-}
-
-function isBlockedHostname(host: string): boolean {
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (host === "metadata.google.internal" || host.endsWith(".internal")) return true;
-  if (host === "0.0.0.0") return true;
-  if (host === "::1" || host === "[::1]") return true;
-  if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return true;
-  const v4 = parseIPv4(host);
-  return v4 ? isPrivateIPv4(v4) : false;
+  const check = checkUrlSyntax(raw);
+  return { ok: check.ok, error: check.error };
 }

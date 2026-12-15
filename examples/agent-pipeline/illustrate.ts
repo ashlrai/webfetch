@@ -17,6 +17,7 @@ import {
   type ImageCandidate,
   type LicensePolicy,
   type ProviderId,
+  type Resolver,
   downloadImage,
   searchImages,
 } from "webfetch-core";
@@ -31,6 +32,8 @@ export interface IllustrateOptions {
   timeoutMs?: number;
   /** Injectable fetch, used by the test to run without network access. */
   fetcher?: Fetcher;
+  /** Injectable DNS resolver, used by the test so the URL guard needs no network. */
+  resolver?: Resolver;
 }
 
 export interface IllustrationEntry {
@@ -101,6 +104,7 @@ export async function illustrate(
       try {
         const dl = await downloadImage(candidate.url, {
           fetcher: opts.fetcher,
+          resolver: opts.resolver,
           cacheDir: join(outDir, ".cache"),
         });
         const file = `${slugify(topic)}.${EXT[dl.mime] ?? "img"}`;
