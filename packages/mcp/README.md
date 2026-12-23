@@ -1,4 +1,6 @@
 # webfetch MCP
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ashlrai-webfetch-945df81b/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ashlrai-webfetch-945df81b)
+
 
 License-first image search and download for any MCP-speaking agent.
 
